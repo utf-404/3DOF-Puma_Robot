@@ -16,9 +16,8 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
-from launch.conditions import IfCondition, UnlessCondition
-from launch.substitutions import Command, FindExecutable, LaunchConfiguration
+from launch.actions import LogInfo
+from launch.substitutions import Command, FindExecutable
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
@@ -28,18 +27,12 @@ def generate_launch_description():
     urdf_path = os.path.join(package_share, "urdf", "puma_3dof.urdf.xacro")
     rviz_config_path = os.path.join(package_share, "rviz", "puma_config.rviz")
 
-    use_gui = LaunchConfiguration("use_gui")
     robot_description = ParameterValue(
         Command([FindExecutable(name="xacro"), " ", urdf_path]),
         value_type=str,
     )
 
     return LaunchDescription([
-        DeclareLaunchArgument(
-            "use_gui",
-            default_value="true",
-            description="Use joint_state_publisher_gui; set false for /joint_commands control.",
-        ),
         Node(
             package="robot_state_publisher",
             executable="robot_state_publisher",
@@ -48,24 +41,22 @@ def generate_launch_description():
             parameters=[{"robot_description": robot_description}],
         ),
         Node(
-            package="joint_state_publisher_gui",
-            executable="joint_state_publisher_gui",
-            name="joint_state_publisher",
-            output="screen",
-            condition=IfCondition(use_gui),
-        ),
-        Node(
             package="puma_robot",
             executable="puma_controller.py",
             name="puma_controller",
             output="screen",
-            condition=UnlessCondition(use_gui),
+        ),
+        Node(
+            package="puma_robot",
+            executable="ros2_web_bridge.py",
+            name="ros2_web_bridge",
+            output="screen",
         ),
         Node(
             package="tf2_ros",
             executable="static_transform_publisher",
             name="static_tf_publisher",
-            arguments=["0", "0", "0", "0", "0", "0", "world", "base_link"],
+            arguments=["--frame-id", "world", "--child-frame-id", "base_link"],
             output="screen",
         ),
         Node(
@@ -75,4 +66,5 @@ def generate_launch_description():
             output="screen",
             arguments=["-d", rviz_config_path],
         ),
+        LogInfo(msg="PUMA web control: http://localhost:8005"),
     ])

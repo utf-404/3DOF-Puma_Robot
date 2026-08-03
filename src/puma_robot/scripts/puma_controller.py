@@ -13,18 +13,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import math
-
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import Float64MultiArray
 from sensor_msgs.msg import JointState
 
+from puma_command import (
+    JOINT_LOWER_LIMITS,
+    JOINT_NAMES,
+    JOINT_UPPER_LIMITS,
+    validate_and_clamp_joint_command,
+)
+
 
 class PumaController(Node):
-    JOINT_NAMES = ["joint1", "joint2", "joint3"]
-    JOINT_LOWER_LIMITS = [-math.pi / 2] * 3
-    JOINT_UPPER_LIMITS = [math.pi / 2] * 3
+    JOINT_NAMES = JOINT_NAMES
+    JOINT_LOWER_LIMITS = JOINT_LOWER_LIMITS
+    JOINT_UPPER_LIMITS = JOINT_UPPER_LIMITS
 
     def __init__(self):
         super().__init__('puma_controller')
@@ -43,34 +48,26 @@ class PumaController(Node):
         # 초기 조인트 상태 설정 (초기 상태 유지)
         self.current_joint_state = JointState()
         self.current_joint_state.position = [0.0, 0.0, 0.0]
-        self.current_joint_state.name = self.JOINT_NAMES
+        self.current_joint_state.name = list(self.JOINT_NAMES)
 
         # 100ms마다 현재 상태를 퍼블리시 (RViz2 반영)
         self.timer = self.create_timer(0.1, self.publish_joint_states)
 
     def command_callback(self, msg):
         """Apply a valid joint command received from the web bridge."""
-        if len(msg.data) != len(self.JOINT_NAMES):
-            self.get_logger().warn(f"❌ Invalid joint command received: {msg.data}")
+        try:
+            clamped = validate_and_clamp_joint_command(msg.data)
+        except ValueError as exc:
+            self.get_logger().warn(f"Invalid joint command rejected: {exc}")
             return
 
-        if not all(math.isfinite(value) for value in msg.data):
-            self.get_logger().warn(f"❌ Non-finite joint command rejected: {msg.data}")
-            return
-
-        clamped = [
-            min(max(value, lower), upper)
-            for value, lower, upper in zip(
-                msg.data, self.JOINT_LOWER_LIMITS, self.JOINT_UPPER_LIMITS
-            )
-        ]
         if clamped != list(msg.data):
             self.get_logger().warn(
                 f"Joint command exceeded URDF limits and was clamped: {clamped}"
             )
 
         self.current_joint_state.position = clamped
-        self.get_logger().info(f"✅ Applied joint command: {clamped}")
+        self.get_logger().info(f"Applied joint command: {clamped}")
 
     def publish_joint_states(self):
         """Publish the current joint state for RViz and other consumers."""
@@ -88,7 +85,8 @@ def main(args=None):
         pass
 
     node.destroy_node()
-    rclpy.shutdown()
+    if rclpy.ok():
+        rclpy.shutdown()
 
 
 if __name__ == '__main__':

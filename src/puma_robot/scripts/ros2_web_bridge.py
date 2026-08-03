@@ -15,17 +15,20 @@
 
 import asyncio
 import json
-import math
 import threading
 
 import rclpy
 import uvicorn
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from ament_index_python.packages import get_package_share_directory
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Float64MultiArray
+
+from puma_command import JOINT_NAMES, validate_and_clamp_joint_command
 
 
 app = FastAPI()
@@ -41,7 +44,7 @@ ros_node = None
 
 
 class ROS2WebBridge(Node):
-    JOINT_NAMES = ("joint1", "joint2", "joint3")
+    JOINT_NAMES = JOINT_NAMES
 
     def __init__(self):
         super().__init__("ros2_web_bridge")
@@ -89,7 +92,14 @@ class ROS2WebBridge(Node):
 
 @app.get("/")
 def read_root():
-    return {"message": "PUMA Robot WebSocket Server Running"}
+    ui_path = get_package_share_directory("puma_robot") + "/web/index.html"
+    return FileResponse(ui_path)
+
+
+@app.get("/api/health")
+def read_health():
+    """Return a lightweight readiness response for the web UI and tests."""
+    return {"status": "ok", "ros_ready": ros_node is not None}
 
 
 @app.websocket("/ws")
@@ -101,25 +111,22 @@ async def websocket_command_endpoint(websocket: WebSocket):
 
     try:
         while True:
-            parsed_data = json.loads(await websocket.receive_text())
-            valid = (
-                isinstance(parsed_data, list)
-                and len(parsed_data) == len(ROS2WebBridge.JOINT_NAMES)
-                and all(
-                    isinstance(value, (int, float)) and math.isfinite(value)
-                    for value in parsed_data
-                )
-            )
-            if not valid:
+            try:
+                parsed_data = json.loads(await websocket.receive_text())
+                if not isinstance(parsed_data, list):
+                    raise ValueError("Command must be a JSON array")
+                command = validate_and_clamp_joint_command(parsed_data)
+            except (json.JSONDecodeError, ValueError) as exc:
                 await websocket.send_json(
-                    {"error": "Expected three finite joint angles in radians"}
+                    {"type": "error", "message": str(exc)}
                 )
                 continue
 
             message = Float64MultiArray()
-            message.data = [float(value) for value in parsed_data]
+            message.data = command
             ros_node.publisher_.publish(message)
-    except (WebSocketDisconnect, json.JSONDecodeError):
+            await websocket.send_json({"type": "command_ack", "command": command})
+    except WebSocketDisconnect:
         pass
 
 
@@ -164,10 +171,11 @@ def main():
     try:
         uvicorn.run(app, host="0.0.0.0", port=8005, log_level="info")
     finally:
-        ros_node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
         ros_thread.join(timeout=2.0)
+        ros_node.destroy_node()
+        ros_node = None
 
 
 if __name__ == "__main__":

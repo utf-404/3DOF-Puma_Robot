@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PUMA Robot Control</title>
+    <style>
+        :root {
+            color-scheme: dark;
+            font-family: Inter, Pretendard, system-ui, sans-serif;
+            background: #0d1117;
+            color: #e6edf3;
+        }
+        * { box-sizing: border-box; }
+        body { margin: 0; padding: 32px 18px; }
+        main { width: min(760px, 100%); margin: 0 auto; }
+        header { display: flex; justify-content: space-between; gap: 16px; align-items: end; margin-bottom: 24px; }
+        h1 { margin: 0 0 6px; font-size: clamp(1.7rem, 4vw, 2.4rem); }
+        p { margin: 0; color: #8b949e; }
+        #connection { padding: 7px 11px; border-radius: 999px; background: #3d2022; color: #ffb4ae; white-space: nowrap; }
+        #connection.connected { background: #12351f; color: #78e09b; }
+        .panel { background: #161b22; border: 1px solid #30363d; border-radius: 14px; padding: 20px; margin-bottom: 16px; }
+        .joint { display: grid; grid-template-columns: 88px 1fr 92px; gap: 14px; align-items: center; margin: 18px 0; }
+        .joint label { font-weight: 700; }
+        input[type="range"] { width: 100%; accent-color: #f0642f; }
+        output { font-variant-numeric: tabular-nums; text-align: right; color: #ffb18f; }
+        .values { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+        .value-card { background: #0d1117; border-radius: 10px; padding: 14px; text-align: center; }
+        .value-card span { display: block; color: #8b949e; font-size: .82rem; margin-bottom: 5px; }
+        .value-card strong { font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+        .actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 20px; }
+        button { border: 0; border-radius: 9px; padding: 12px 14px; font-weight: 700; cursor: pointer; background: #30363d; color: #e6edf3; }
+        button:hover { filter: brightness(1.15); }
+        button:disabled { cursor: not-allowed; opacity: .45; }
+        #apply { background: #f0642f; color: #fff; }
+        #motion.active { background: #c93838; color: #fff; }
+        #message { min-height: 1.5em; margin-top: 14px; color: #8b949e; }
+        #message.error { color: #ff7b72; }
+        @media (max-width: 580px) {
+            header { align-items: start; flex-direction: column; }
+            .joint { grid-template-columns: 70px 1fr; }
+            .joint output { grid-column: 2; }
+            .actions, .values { grid-template-columns: 1fr; }
+        }
+    </style>
+</head>
+<body>
+<main>
+    <header>
+        <div>
+            <h1>PUMA 3-DOF</h1>
+            <p>관절 목표값과 로봇의 현재값을 실시간으로 확인합니다.</p>
+        </div>
+        <span id="connection">연결 중</span>
+    </header>
+
+    <section class="panel" aria-labelledby="manual-title">
+        <h2 id="manual-title">관절 제어</h2>
+        <div class="joint">
+            <label for="joint1">Joint 1</label>
+            <input type="range" id="joint1" min="-1.5708" max="1.5708" step="0.01" value="0">
+            <output id="joint1Target" for="joint1">0.00 rad</output>
+        </div>
+        <div class="joint">
+            <label for="joint2">Joint 2</label>
+            <input type="range" id="joint2" min="-1.5708" max="1.5708" step="0.01" value="0">
+            <output id="joint2Target" for="joint2">0.00 rad</output>
+        </div>
+        <div class="joint">
+            <label for="joint3">Joint 3</label>
+            <input type="range" id="joint3" min="-1.5708" max="1.5708" step="0.01" value="0">
+            <output id="joint3Target" for="joint3">0.00 rad</output>
+        </div>
+
+        <div class="actions">
+            <button id="apply" type="button">수동 이동</button>
+            <button id="random" type="button">랜덤 1회</button>
+            <button id="motion" type="button" aria-pressed="false">모션 시작</button>
+        </div>
+        <div id="message" role="status">서버 연결을 기다리는 중입니다.</div>
+    </section>
+
+    <section class="panel" aria-labelledby="state-title">
+        <h2 id="state-title">현재 조인트 값</h2>
+        <div class="values">
+            <div class="value-card"><span>Joint 1</span><strong id="joint1Actual">0.000 rad</strong></div>
+            <div class="value-card"><span>Joint 2</span><strong id="joint2Actual">0.000 rad</strong></div>
+            <div class="value-card"><span>Joint 3</span><strong id="joint3Actual">0.000 rad</strong></div>
+        </div>
+    </section>
+</main>
+
+<script>
+    const jointIds = ["joint1", "joint2", "joint3"];
+    const connection = document.getElementById("connection");
+    const message = document.getElementById("message");
+    const motionButton = document.getElementById("motion");
+    const motionIntervalMs = 1400;
+    let commandSocket;
+    let stateSocket;
+    let motionTimer = null;
+
+    function socketUrl(path) {
+        const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+        return `${protocol}//${window.location.host}${path}`;
+    }
+
+    function socketsReady() {
+        return commandSocket?.readyState === WebSocket.OPEN &&
+            stateSocket?.readyState === WebSocket.OPEN;
+    }
+
+    function updateConnection() {
+        const ready = socketsReady();
+        connection.textContent = ready ? "연결됨" : "연결 중";
+        connection.classList.toggle("connected", ready);
+        document.querySelectorAll("button").forEach(button => button.disabled = !ready);
+        if (ready) setMessage("제어할 준비가 되었습니다.");
+    }
+
+    function setMessage(text, isError = false) {
+        message.textContent = text;
+        message.classList.toggle("error", isError);
+    }
+
+    function connectCommandSocket() {
+        commandSocket = new WebSocket(socketUrl("/ws"));
+        commandSocket.addEventListener("open", updateConnection);
+        commandSocket.addEventListener("message", event => {
+            const response = JSON.parse(event.data);
+            if (response.type === "error") setMessage(response.message, true);
+        });
+        commandSocket.addEventListener("close", () => {
+            stopMotion();
+            updateConnection();
+            setTimeout(connectCommandSocket, 1500);
+        });
+    }
+
+    function connectStateSocket() {
+        stateSocket = new WebSocket(socketUrl("/ws_log"));
+        stateSocket.addEventListener("open", updateConnection);
+        stateSocket.addEventListener("message", event => {
+            const state = JSON.parse(event.data);
+            for (const id of jointIds) {
+                const value = Number(state[id]);
+                if (!Number.isFinite(value)) continue;
+                document.getElementById(`${id}Actual`).textContent = `${value.toFixed(3)} rad`;
+                document.getElementById(id).value = value;
+                updateTargetOutput(id);
+            }
+            setMessage(`상태 갱신 ${new Date().toLocaleTimeString()}`);
+        });
+        stateSocket.addEventListener("close", () => {
+            stopMotion();
+            updateConnection();
+            setTimeout(connectStateSocket, 1500);
+        });
+    }
+
+    function updateTargetOutput(id) {
+        const value = Number(document.getElementById(id).value);
+        document.getElementById(`${id}Target`).value = `${value.toFixed(2)} rad`;
+    }
+
+    function currentCommand() {
+        return jointIds.map(id => Number(document.getElementById(id).value));
+    }
+
+    function sendCommand(label) {
+        if (!socketsReady()) {
+            setMessage("서버가 아직 연결되지 않았습니다.", true);
+            return;
+        }
+        const command = currentCommand();
+        commandSocket.send(JSON.stringify(command));
+        setMessage(`${label}: [${command.map(value => value.toFixed(2)).join(", ")}] rad`);
+    }
+
+    function randomizeAndSend() {
+        for (const id of jointIds) {
+            const input = document.getElementById(id);
+            const min = Number(input.min);
+            const max = Number(input.max);
+            input.value = min + Math.random() * (max - min);
+            updateTargetOutput(id);
+        }
+        sendCommand(motionTimer === null ? "랜덤 명령" : "모션 명령");
+    }
+
+    function startMotion() {
+        if (!socketsReady() || motionTimer !== null) return;
+        randomizeAndSend();
+        motionTimer = window.setInterval(randomizeAndSend, motionIntervalMs);
+        motionButton.textContent = "모션 정지";
+        motionButton.classList.add("active");
+        motionButton.setAttribute("aria-pressed", "true");
+    }
+
+    function stopMotion() {
+        if (motionTimer !== null) window.clearInterval(motionTimer);
+        motionTimer = null;
+        motionButton.textContent = "모션 시작";
+        motionButton.classList.remove("active");
+        motionButton.setAttribute("aria-pressed", "false");
+    }
+
+    for (const id of jointIds) {
+        document.getElementById(id).addEventListener("input", () => updateTargetOutput(id));
+    }
+    document.getElementById("apply").addEventListener("click", () => sendCommand("수동 명령"));
+    document.getElementById("random").addEventListener("click", randomizeAndSend);
+    motionButton.addEventListener("click", () => motionTimer === null ? startMotion() : stopMotion());
+
+    updateConnection();
+    connectCommandSocket();
+    connectStateSocket();
+</script>
+</body>
+</html>

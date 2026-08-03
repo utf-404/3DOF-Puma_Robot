@@ -1,71 +1,137 @@
 <?xml version="1.0"?>
-<robot name="puma_3dof" xmlns:xacro="http://ros.org/wiki/xacro">
+<robot name="puma_3dof" xmlns:xacro="http://www.ros.org/wiki/xacro">
 
-    <!-- COLOR -->
-    <material name="green">
-        <color rgba="0 1 0 1" />
-    </material>
+  <!-- Dimensions are expressed in metres and angles in radians. -->
+  <xacro:property name="base_height" value="0.13"/>
+  <xacro:property name="shoulder_height" value="0.25"/>
+  <xacro:property name="upper_arm_length" value="0.32"/>
+  <xacro:property name="forearm_length" value="0.27"/>
 
-    <material name="blue">
-        <color rgba="0 0 1 1"/>
-    </material>
+  <material name="puma_orange">
+    <color rgba="0.95 0.32 0.06 1.0"/>
+  </material>
+  <material name="puma_graphite">
+    <color rgba="0.10 0.12 0.15 1.0"/>
+  </material>
+  <material name="puma_silver">
+    <color rgba="0.72 0.76 0.80 1.0"/>
+  </material>
 
-    <material name="red">
-        <color rgba="1 0 0 1"/>
-    </material>
+  <xacro:macro name="cylinder_visual" params="xyz radius length material">
+    <visual>
+      <origin xyz="${xyz}" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="${radius}" length="${length}"/>
+      </geometry>
+      <material name="${material}"/>
+    </visual>
+  </xacro:macro>
 
-    <!-- 기본 베이스 링크 -->
-    <link name="base_link"/>
+  <xacro:macro name="sphere_visual" params="xyz radius material">
+    <visual>
+      <origin xyz="${xyz}" rpy="0 0 0"/>
+      <geometry>
+        <sphere radius="${radius}"/>
+      </geometry>
+      <material name="${material}"/>
+    </visual>
+  </xacro:macro>
 
-    <!-- Shoulder Joint -->
-    <joint name="joint1" type="revolute">
-        <parent link="base_link"/>
-        <child link="link1"/>
-        <origin xyz="0 0 0.1" rpy="0 0 0"/>
-        <axis xyz="0 0 1"/>
-        <limit effort="10.0" lower="-1.57" upper="1.57" velocity="1.0"/>
-    </joint>
-    <link name="link1">
-        <visual>
-            <geometry>
-                <cylinder radius="0.05" length="0.3"/>
-            </geometry>
-            <material name="blue"/>
-        </visual>
-    </link>
+  <xacro:macro name="cylinder_collision" params="xyz radius length">
+    <collision>
+      <origin xyz="${xyz}" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="${radius}" length="${length}"/>
+      </geometry>
+    </collision>
+  </xacro:macro>
 
-    <!-- Elbow Joint -->
-    <joint name="joint2" type="revolute">
-        <parent link="link1"/>
-        <child link="link2"/>
-        <origin xyz="0 0 0.3" rpy="0 0 0"/>
-        <axis xyz="0 1 0"/>
-        <limit effort="10.0" lower="-1.57" upper="1.57" velocity="1.0"/>
-    </joint>
-    <link name="link2">
-        <visual>
-            <geometry>
-                <cylinder radius="0.04" length="0.3"/>
-            </geometry>
-            <material name="green"/>
-        </visual>
-    </link>
+  <xacro:macro name="cylinder_inertial" params="mass radius length center_z">
+    <inertial>
+      <origin xyz="0 0 ${center_z}" rpy="0 0 0"/>
+      <mass value="${mass}"/>
+      <inertia
+        ixx="${mass * (3 * radius * radius + length * length) / 12}"
+        ixy="0" ixz="0"
+        iyy="${mass * (3 * radius * radius + length * length) / 12}"
+        iyz="0"
+        izz="${mass * radius * radius / 2}"/>
+    </inertial>
+  </xacro:macro>
 
-    <!-- Wrist Joint -->
-    <joint name="joint3" type="revolute">
-        <parent link="link2"/>
-        <child link="link3"/>
-        <origin xyz="0 0 0.3" rpy="0 0 0"/>
-        <axis xyz="1 0 0"/>
-        <limit effort="10.0" lower="-1.57" upper="1.57" velocity="1.0"/>
-    </joint>
-    <link name="link3">
-        <visual>
-            <geometry>
-                <cylinder radius="0.03" length="0.2"/>
-            </geometry>
-            <material name="red"/>
-        </visual>
-    </link>
+  <!-- Wide, layered pedestal keeps the robot visually grounded. -->
+  <link name="base_link">
+    <xacro:cylinder_visual xyz="0 0 0.025" radius="0.16" length="0.05" material="puma_graphite"/>
+    <xacro:cylinder_visual xyz="0 0 0.080" radius="0.12" length="0.08" material="puma_silver"/>
+    <xacro:cylinder_visual xyz="0 0 0.120" radius="0.095" length="0.04" material="puma_orange"/>
+    <xacro:cylinder_collision xyz="0 0 0.060" radius="0.16" length="0.12"/>
+  </link>
+
+  <!-- Base yaw. -->
+  <joint name="joint1" type="revolute">
+    <parent link="base_link"/>
+    <child link="link1"/>
+    <origin xyz="0 0 ${base_height}" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="20.0" lower="-${pi / 2}" upper="${pi / 2}" velocity="1.0"/>
+    <dynamics damping="0.15" friction="0.05"/>
+  </joint>
+
+  <link name="link1">
+    <xacro:cylinder_visual xyz="0 0 0.105" radius="0.075" length="0.21" material="puma_orange"/>
+    <xacro:sphere_visual xyz="0 0 ${shoulder_height}" radius="0.09" material="puma_graphite"/>
+    <xacro:cylinder_collision xyz="0 0 0.105" radius="0.075" length="0.21"/>
+    <xacro:cylinder_inertial mass="2.4" radius="0.075" length="0.21" center_z="0.105"/>
+  </link>
+
+  <!-- Shoulder pitch. The following two pitch axes are parallel, like a PUMA arm. -->
+  <joint name="joint2" type="revolute">
+    <parent link="link1"/>
+    <child link="link2"/>
+    <origin xyz="0 0 ${shoulder_height}" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="20.0" lower="-${pi / 2}" upper="${pi / 2}" velocity="1.0"/>
+    <dynamics damping="0.15" friction="0.05"/>
+  </joint>
+
+  <link name="link2">
+    <xacro:sphere_visual xyz="0 0 0" radius="0.072" material="puma_silver"/>
+    <xacro:cylinder_visual xyz="0 0 ${upper_arm_length / 2}" radius="0.055" length="${upper_arm_length}" material="puma_orange"/>
+    <xacro:sphere_visual xyz="0 0 ${upper_arm_length}" radius="0.068" material="puma_graphite"/>
+    <xacro:cylinder_collision xyz="0 0 ${upper_arm_length / 2}" radius="0.06" length="${upper_arm_length}"/>
+    <xacro:cylinder_inertial mass="1.7" radius="0.055" length="${upper_arm_length}" center_z="${upper_arm_length / 2}"/>
+  </link>
+
+  <!-- Elbow pitch. -->
+  <joint name="joint3" type="revolute">
+    <parent link="link2"/>
+    <child link="link3"/>
+    <origin xyz="0 0 ${upper_arm_length}" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="15.0" lower="-${pi / 2}" upper="${pi / 2}" velocity="1.0"/>
+    <dynamics damping="0.12" friction="0.04"/>
+  </joint>
+
+  <link name="link3">
+    <xacro:sphere_visual xyz="0 0 0" radius="0.058" material="puma_silver"/>
+    <xacro:cylinder_visual xyz="0 0 ${forearm_length / 2}" radius="0.044" length="${forearm_length}" material="puma_orange"/>
+    <xacro:sphere_visual xyz="0 0 ${forearm_length}" radius="0.052" material="puma_graphite"/>
+    <xacro:cylinder_collision xyz="0 0 ${forearm_length / 2}" radius="0.05" length="${forearm_length}"/>
+    <xacro:cylinder_inertial mass="1.0" radius="0.044" length="${forearm_length}" center_z="${forearm_length / 2}"/>
+  </link>
+
+  <!-- Fixed tool flange; it does not add another degree of freedom. -->
+  <joint name="tool0_joint" type="fixed">
+    <parent link="link3"/>
+    <child link="tool0"/>
+    <origin xyz="0 0 ${forearm_length}" rpy="0 0 0"/>
+  </joint>
+
+  <link name="tool0">
+    <xacro:cylinder_visual xyz="0 0 0.035" radius="0.065" length="0.07" material="puma_silver"/>
+    <xacro:cylinder_visual xyz="0 0 0.075" radius="0.040" length="0.03" material="puma_graphite"/>
+    <xacro:cylinder_collision xyz="0 0 0.035" radius="0.065" length="0.07"/>
+    <xacro:cylinder_inertial mass="0.35" radius="0.065" length="0.07" center_z="0.035"/>
+  </link>
 
 </robot>

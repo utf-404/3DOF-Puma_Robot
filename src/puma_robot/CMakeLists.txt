@@ -25,12 +25,18 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/urdf")
   )
 endif()
 
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/rviz")
+  install(DIRECTORY rviz
+    DESTINATION share/${PROJECT_NAME}
+  )
+endif()
+
 # Python 실행 파일 설치
 install(
   PROGRAMS
   scripts/puma_controller.py
   scripts/ros2_web_bridge.py
-  scripts/joint_state_logger.py  
+  scripts/joint_state_logger.py
   scripts/test.py
   DESTINATION lib/${PROJECT_NAME}
 )

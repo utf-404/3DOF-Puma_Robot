@@ -14,7 +14,7 @@ source install/setup.bash
 ros2 launch puma_robot display.launch.py
 ```
 
-RViz2와 웹 서버가 함께 실행됩니다. 브라우저에서 <http://localhost:8005>를 엽니다.
+RViz2와 웹 서버가 함께 실행됩니다. 실행한 PC의 브라우저에서 <http://localhost:8005>를 엽니다.
 
 ## 웹 제어
 

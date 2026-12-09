@@ -3,3 +3,5 @@ install/
 log/
 __pycache__/
 *.py[cod]
+.DS_Store
+HANDOFF.md

@@ -13,10 +13,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from dataclasses import dataclass
+
 import rclpy
+from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
-from std_msgs.msg import Float64MultiArray
 from sensor_msgs.msg import JointState
+from std_msgs.msg import Float64MultiArray
+from std_srvs.srv import Trigger
 
 from puma_command import (
     JOINT_LOWER_LIMITS,
@@ -24,6 +28,20 @@ from puma_command import (
     JOINT_UPPER_LIMITS,
     validate_and_clamp_joint_command,
 )
+
+
+MIN_MOTION_SECONDS = 0.8
+JOINT_SPEED_LIMIT = 1.0  # rad/s, as specified by the URDF
+QUINTIC_PEAK_SLOPE = 1.875
+STATE_PERIOD = 0.02
+
+
+@dataclass
+class JointMotion:
+    start: list
+    goal: list
+    started_at: float
+    duration: float
 
 
 class PumaController(Node):
@@ -44,17 +62,21 @@ class PumaController(Node):
 
         # /joint_states 토픽 퍼블리시 (URDF 반영)
         self.publisher_ = self.create_publisher(JointState, '/joint_states', 10)
+        self.stop_service = self.create_service(Trigger, '/stop_joint_motion', self.stop_motion)
 
         # 초기 조인트 상태 설정 (초기 상태 유지)
         self.current_joint_state = JointState()
         self.current_joint_state.position = [0.0, 0.0, 0.0]
         self.current_joint_state.name = list(self.JOINT_NAMES)
+        self.motion = None
+        self.motion_clock = Clock(clock_type=ClockType.STEADY_TIME)
 
-        # 100ms마다 현재 상태를 퍼블리시 (RViz2 반영)
-        self.timer = self.create_timer(0.1, self.publish_joint_states)
+        self.timer = self.create_timer(
+            STATE_PERIOD, self.publish_joint_states, clock=self.motion_clock
+        )
 
     def command_callback(self, msg):
-        """Apply a valid joint command received from the web bridge."""
+        """Move from the current pose to a validated joint target."""
         try:
             clamped = validate_and_clamp_joint_command(msg.data)
         except ValueError as exc:
@@ -66,11 +88,47 @@ class PumaController(Node):
                 f"Joint command exceeded URDF limits and was clamped: {clamped}"
             )
 
-        self.current_joint_state.position = clamped
-        self.get_logger().info(f"Applied joint command: {clamped}")
+        if self.motion is not None and clamped == self.motion.goal:
+            return
+
+        now = self.motion_clock.now().nanoseconds / 1e9
+        self.advance_motion(now)
+        start = list(self.current_joint_state.position)
+        distance = max(abs(goal - angle) for angle, goal in zip(start, clamped))
+        if distance == 0.0:
+            self.motion = None
+            return
+
+        duration = max(MIN_MOTION_SECONDS, QUINTIC_PEAK_SLOPE * distance / JOINT_SPEED_LIMIT)
+        self.motion = JointMotion(start=start, goal=clamped, started_at=now, duration=duration)
+        self.get_logger().info(f"Moving to joint target {clamped} in {duration:.2f} s")
+
+    def advance_motion(self, now):
+        if self.motion is None:
+            return
+
+        motion = self.motion
+        progress = (now - motion.started_at) / motion.duration
+        if progress >= 1.0:
+            self.current_joint_state.position = motion.goal
+            self.motion = None
+            return
+
+        # The quintic has zero velocity and acceleration at both endpoints.
+        blend = progress ** 3 * (10.0 + progress * (-15.0 + 6.0 * progress))
+        self.current_joint_state.position = [
+            angle + (goal - angle) * blend for angle, goal in zip(motion.start, motion.goal)
+        ]
+
+    def stop_motion(self, _request, response):
+        self.advance_motion(self.motion_clock.now().nanoseconds / 1e9)
+        self.motion = None
+        response.success = True
+        return response
 
     def publish_joint_states(self):
         """Publish the current joint state for RViz and other consumers."""
+        self.advance_motion(self.motion_clock.now().nanoseconds / 1e9)
         self.current_joint_state.header.stamp = self.get_clock().now().to_msg()
         self.publisher_.publish(self.current_joint_state)
 

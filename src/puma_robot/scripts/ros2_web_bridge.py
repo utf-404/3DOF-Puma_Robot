@@ -15,6 +15,7 @@
 
 import asyncio
 import json
+from pathlib import Path
 import threading
 
 import rclpy
@@ -22,16 +23,21 @@ import uvicorn
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from ament_index_python.packages import get_package_share_directory
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Float64MultiArray
+from std_srvs.srv import Trigger
 
 from puma_command import JOINT_NAMES, validate_and_clamp_joint_command
 
 
 app = FastAPI()
+# With --symlink-install each asset points into the source web directory.
+web_index = (Path(get_package_share_directory("puma_robot")) / "web" / "index.html").resolve()
+app.mount("/web", StaticFiles(directory=web_index.parent), name="web")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -54,6 +60,7 @@ class ROS2WebBridge(Node):
         self.subscription = self.create_subscription(
             JointState, "/joint_states", self.joint_state_callback, 10
         )
+        self.stop_motion_client = self.create_client(Trigger, "/stop_joint_motion")
         self.log_clients = set()
         self.web_loop = None
         self.last_joint_state = None
@@ -76,24 +83,35 @@ class ROS2WebBridge(Node):
             self.get_logger().warn("JointState is missing one or more PUMA joints")
             return
 
-        joint_data = {
-            name: round(float(positions[name]), 3) for name in self.JOINT_NAMES
-        }
+        joint_data = {name: float(positions[name]) for name in self.JOINT_NAMES}
         if joint_data == self.last_joint_state:
             return
 
         self.last_joint_state = joint_data
-        self.get_logger().info(f"Updated joint state: {joint_data}")
         if self.web_loop is not None and self.web_loop.is_running():
             asyncio.run_coroutine_threadsafe(
                 self.send_log_to_clients(joint_data), self.web_loop
             )
 
+    async def stop_motion(self):
+        if not self.stop_motion_client.service_is_ready():
+            return False
+
+        loop = asyncio.get_running_loop()
+        completed = asyncio.Event()
+        future = self.stop_motion_client.call_async(Trigger.Request())
+        future.add_done_callback(lambda _: loop.call_soon_threadsafe(completed.set))
+        try:
+            await asyncio.wait_for(completed.wait(), timeout=1.0)
+            return future.result().success
+        except asyncio.TimeoutError:
+            future.cancel()
+            return False
+
 
 @app.get("/")
 def read_root():
-    ui_path = get_package_share_directory("puma_robot") + "/web/index.html"
-    return FileResponse(ui_path)
+    return FileResponse(web_index)
 
 
 @app.get("/api/health")
@@ -113,6 +131,14 @@ async def websocket_command_endpoint(websocket: WebSocket):
         while True:
             try:
                 parsed_data = json.loads(await websocket.receive_text())
+                if parsed_data == {"type": "stop_motion"}:
+                    if await ros_node.stop_motion():
+                        await websocket.send_json({"type": "motion_stopped"})
+                    else:
+                        await websocket.send_json({
+                            "type": "error", "message": "모션을 정지하지 못했습니다."
+                        })
+                    continue
                 if not isinstance(parsed_data, list):
                     raise ValueError("Command must be a JSON array")
                 command = validate_and_clamp_joint_command(parsed_data)

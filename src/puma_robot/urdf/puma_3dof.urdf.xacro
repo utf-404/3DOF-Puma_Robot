@@ -6,44 +6,46 @@
   <xacro:property name="shoulder_height" value="0.25"/>
   <xacro:property name="upper_arm_length" value="0.32"/>
   <xacro:property name="forearm_length" value="0.27"/>
+  <xacro:property name="pitch_housing_rpy" value="${pi / 2} 0 0"/>
 
   <material name="puma_orange">
-    <color rgba="0.95 0.32 0.06 1.0"/>
+    <color rgba="0.91 0.34 0.07 1.0"/>
   </material>
   <material name="puma_graphite">
-    <color rgba="0.10 0.12 0.15 1.0"/>
+    <color rgba="0.12 0.15 0.18 1.0"/>
   </material>
   <material name="puma_silver">
-    <color rgba="0.72 0.76 0.80 1.0"/>
+    <color rgba="0.63 0.68 0.73 1.0"/>
   </material>
 
-  <xacro:macro name="cylinder_visual" params="xyz radius length material">
+  <xacro:macro name="part" params="xyz rpy material collidable *shape">
     <visual>
-      <origin xyz="${xyz}" rpy="0 0 0"/>
+      <origin xyz="${xyz}" rpy="${rpy}"/>
       <geometry>
-        <cylinder radius="${radius}" length="${length}"/>
+        <xacro:insert_block name="shape"/>
       </geometry>
       <material name="${material}"/>
     </visual>
+    <xacro:if value="${collidable}">
+      <collision>
+        <origin xyz="${xyz}" rpy="${rpy}"/>
+        <geometry>
+          <xacro:insert_block name="shape"/>
+        </geometry>
+      </collision>
+    </xacro:if>
   </xacro:macro>
 
-  <xacro:macro name="sphere_visual" params="xyz radius material">
-    <visual>
-      <origin xyz="${xyz}" rpy="0 0 0"/>
-      <geometry>
-        <sphere radius="${radius}"/>
-      </geometry>
-      <material name="${material}"/>
-    </visual>
+  <xacro:macro name="cylinder" params="xyz radius length material rpy:='0 0 0' collidable:=false">
+    <xacro:part xyz="${xyz}" rpy="${rpy}" material="${material}" collidable="${collidable}">
+      <cylinder radius="${radius}" length="${length}"/>
+    </xacro:part>
   </xacro:macro>
 
-  <xacro:macro name="cylinder_collision" params="xyz radius length">
-    <collision>
-      <origin xyz="${xyz}" rpy="0 0 0"/>
-      <geometry>
-        <cylinder radius="${radius}" length="${length}"/>
-      </geometry>
-    </collision>
+  <xacro:macro name="box" params="xyz size material collidable:=false">
+    <xacro:part xyz="${xyz}" rpy="0 0 0" material="${material}" collidable="${collidable}">
+      <box size="${size}"/>
+    </xacro:part>
   </xacro:macro>
 
   <xacro:macro name="cylinder_inertial" params="mass radius length center_z">
@@ -59,12 +61,15 @@
     </inertial>
   </xacro:macro>
 
-  <!-- Wide, layered pedestal keeps the robot visually grounded. -->
+  <!-- Mounting plate, bolt heads and fixed housing around the yaw bearing. -->
   <link name="base_link">
-    <xacro:cylinder_visual xyz="0 0 0.025" radius="0.16" length="0.05" material="puma_graphite"/>
-    <xacro:cylinder_visual xyz="0 0 0.080" radius="0.12" length="0.08" material="puma_silver"/>
-    <xacro:cylinder_visual xyz="0 0 0.120" radius="0.095" length="0.04" material="puma_orange"/>
-    <xacro:cylinder_collision xyz="0 0 0.060" radius="0.16" length="0.12"/>
+    <xacro:box xyz="0 0 0.012" size="0.30 0.26 0.024" material="puma_graphite" collidable="true"/>
+    <xacro:cylinder xyz="0 0 0.069" radius="0.107" length="0.09" material="puma_orange" collidable="true"/>
+    <xacro:cylinder xyz="0 0 0.118" radius="0.101" length="0.014" material="puma_silver" collidable="true"/>
+    <xacro:cylinder xyz="0.119 0.099 0.028" radius="0.011" length="0.008" material="puma_silver"/>
+    <xacro:cylinder xyz="0.119 -0.099 0.028" radius="0.011" length="0.008" material="puma_silver"/>
+    <xacro:cylinder xyz="-0.119 0.099 0.028" radius="0.011" length="0.008" material="puma_silver"/>
+    <xacro:cylinder xyz="-0.119 -0.099 0.028" radius="0.011" length="0.008" material="puma_silver"/>
   </link>
 
   <!-- Base yaw. -->
@@ -78,9 +83,19 @@
   </joint>
 
   <link name="link1">
-    <xacro:cylinder_visual xyz="0 0 0.105" radius="0.075" length="0.21" material="puma_orange"/>
-    <xacro:sphere_visual xyz="0 0 ${shoulder_height}" radius="0.09" material="puma_graphite"/>
-    <xacro:cylinder_collision xyz="0 0 0.105" radius="0.075" length="0.21"/>
+    <!-- The rotating column splits into a fork around the shoulder shaft. -->
+    <!-- Keep the housing first for viewers that use one material per link. -->
+    <xacro:cylinder xyz="0 0 0.070" radius="0.079" length="0.076" material="puma_orange" collidable="true"/>
+    <xacro:cylinder xyz="0 0 0.015" radius="0.093" length="0.035" material="puma_graphite" collidable="true"/>
+    <xacro:box xyz="0 0 0.137" size="0.132 0.174 0.096" material="puma_orange" collidable="true"/>
+    <xacro:box xyz="0 0.073 0.206" size="0.132 0.035 0.088" material="puma_orange" collidable="true"/>
+    <xacro:box xyz="0 -0.073 0.206" size="0.132 0.035 0.088" material="puma_orange" collidable="true"/>
+    <xacro:cylinder xyz="0 0.073 ${shoulder_height}" rpy="${pitch_housing_rpy}" radius="0.066" length="0.035" material="puma_orange" collidable="true"/>
+    <xacro:cylinder xyz="0 -0.073 ${shoulder_height}" rpy="${pitch_housing_rpy}" radius="0.066" length="0.035" material="puma_orange" collidable="true"/>
+    <xacro:cylinder xyz="0 0.096 ${shoulder_height}" rpy="${pitch_housing_rpy}" radius="0.057" length="0.015" material="puma_graphite" collidable="true"/>
+    <xacro:cylinder xyz="0 -0.096 ${shoulder_height}" rpy="${pitch_housing_rpy}" radius="0.057" length="0.015" material="puma_graphite" collidable="true"/>
+    <xacro:cylinder xyz="0 0.105 ${shoulder_height}" rpy="${pitch_housing_rpy}" radius="0.023" length="0.009" material="puma_silver"/>
+    <xacro:cylinder xyz="0 -0.105 ${shoulder_height}" rpy="${pitch_housing_rpy}" radius="0.023" length="0.009" material="puma_silver"/>
     <xacro:cylinder_inertial mass="2.4" radius="0.075" length="0.21" center_z="0.105"/>
   </link>
 
@@ -95,10 +110,18 @@
   </joint>
 
   <link name="link2">
-    <xacro:sphere_visual xyz="0 0 0" radius="0.072" material="puma_silver"/>
-    <xacro:cylinder_visual xyz="0 0 ${upper_arm_length / 2}" radius="0.055" length="${upper_arm_length}" material="puma_orange"/>
-    <xacro:sphere_visual xyz="0 0 ${upper_arm_length}" radius="0.068" material="puma_graphite"/>
-    <xacro:cylinder_collision xyz="0 0 ${upper_arm_length / 2}" radius="0.06" length="${upper_arm_length}"/>
+    <xacro:box xyz="0 0 ${upper_arm_length / 2 - 0.014}" size="0.104 0.098 ${upper_arm_length - 0.08}" material="puma_orange" collidable="true"/>
+    <xacro:cylinder xyz="0 0 0" rpy="${pitch_housing_rpy}" radius="0.061" length="0.108" material="puma_graphite" collidable="true"/>
+    <xacro:box xyz="0.050 0 ${upper_arm_length / 2 - 0.014}" size="0.010 0.069 0.166" material="puma_graphite"/>
+    <xacro:box xyz="-0.050 0 ${upper_arm_length / 2 - 0.014}" size="0.010 0.069 0.166" material="puma_graphite"/>
+    <xacro:box xyz="0 0.052 ${upper_arm_length - 0.037}" size="0.100 0.024 0.074" material="puma_orange" collidable="true"/>
+    <xacro:box xyz="0 -0.052 ${upper_arm_length - 0.037}" size="0.100 0.024 0.074" material="puma_orange" collidable="true"/>
+    <xacro:cylinder xyz="0 0.052 ${upper_arm_length}" rpy="${pitch_housing_rpy}" radius="0.052" length="0.024" material="puma_orange" collidable="true"/>
+    <xacro:cylinder xyz="0 -0.052 ${upper_arm_length}" rpy="${pitch_housing_rpy}" radius="0.052" length="0.024" material="puma_orange" collidable="true"/>
+    <xacro:cylinder xyz="0 0.069 ${upper_arm_length}" rpy="${pitch_housing_rpy}" radius="0.044" length="0.014" material="puma_graphite" collidable="true"/>
+    <xacro:cylinder xyz="0 -0.069 ${upper_arm_length}" rpy="${pitch_housing_rpy}" radius="0.044" length="0.014" material="puma_graphite" collidable="true"/>
+    <xacro:cylinder xyz="0 0.078 ${upper_arm_length}" rpy="${pitch_housing_rpy}" radius="0.017" length="0.008" material="puma_silver"/>
+    <xacro:cylinder xyz="0 -0.078 ${upper_arm_length}" rpy="${pitch_housing_rpy}" radius="0.017" length="0.008" material="puma_silver"/>
     <xacro:cylinder_inertial mass="1.7" radius="0.055" length="${upper_arm_length}" center_z="${upper_arm_length / 2}"/>
   </link>
 
@@ -113,10 +136,12 @@
   </joint>
 
   <link name="link3">
-    <xacro:sphere_visual xyz="0 0 0" radius="0.058" material="puma_silver"/>
-    <xacro:cylinder_visual xyz="0 0 ${forearm_length / 2}" radius="0.044" length="${forearm_length}" material="puma_orange"/>
-    <xacro:sphere_visual xyz="0 0 ${forearm_length}" radius="0.052" material="puma_graphite"/>
-    <xacro:cylinder_collision xyz="0 0 ${forearm_length / 2}" radius="0.05" length="${forearm_length}"/>
+    <xacro:box xyz="0 0 ${forearm_length / 2 - 0.012}" size="0.080 0.074 ${forearm_length - 0.058}" material="puma_orange" collidable="true"/>
+    <xacro:cylinder xyz="0 0 0" rpy="${pitch_housing_rpy}" radius="0.047" length="0.077" material="puma_graphite" collidable="true"/>
+    <xacro:box xyz="0.039 0 ${forearm_length / 2}" size="0.008 0.052 0.123" material="puma_graphite"/>
+    <xacro:box xyz="-0.039 0 ${forearm_length / 2}" size="0.008 0.052 0.123" material="puma_graphite"/>
+    <xacro:box xyz="0 0 ${forearm_length - 0.038}" size="0.067 0.062 0.042" material="puma_orange" collidable="true"/>
+    <xacro:cylinder xyz="0 0 ${forearm_length - 0.018}" radius="0.035" length="0.035" material="puma_graphite" collidable="true"/>
     <xacro:cylinder_inertial mass="1.0" radius="0.044" length="${forearm_length}" center_z="${forearm_length / 2}"/>
   </link>
 
@@ -128,10 +153,13 @@
   </joint>
 
   <link name="tool0">
-    <xacro:cylinder_visual xyz="0 0 0.035" radius="0.065" length="0.07" material="puma_silver"/>
-    <xacro:cylinder_visual xyz="0 0 0.075" radius="0.040" length="0.03" material="puma_graphite"/>
-    <xacro:cylinder_collision xyz="0 0 0.035" radius="0.065" length="0.07"/>
-    <xacro:cylinder_inertial mass="0.35" radius="0.065" length="0.07" center_z="0.035"/>
+    <xacro:cylinder xyz="0 0 0.004" radius="0.047" length="0.014" material="puma_silver" collidable="true"/>
+    <xacro:cylinder xyz="0 0 0.011" radius="0.018" length="0.003" material="puma_graphite"/>
+    <xacro:cylinder xyz="0.031 0 0.012" radius="0.005" length="0.004" material="puma_graphite"/>
+    <xacro:cylinder xyz="-0.031 0 0.012" radius="0.005" length="0.004" material="puma_graphite"/>
+    <xacro:cylinder xyz="0 0.031 0.012" radius="0.005" length="0.004" material="puma_graphite"/>
+    <xacro:cylinder xyz="0 -0.031 0.012" radius="0.005" length="0.004" material="puma_graphite"/>
+    <xacro:cylinder_inertial mass="0.35" radius="0.047" length="0.014" center_z="0.004"/>
   </link>
 
 </robot>

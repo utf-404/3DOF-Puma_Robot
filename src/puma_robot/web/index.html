@@ -36,11 +36,35 @@
         #motion.active { background: #c93838; color: #fff; }
         #message { min-height: 1.5em; margin-top: 14px; color: #8b949e; }
         #message.error { color: #ff7b72; }
+        .target-heading { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; margin-bottom: 14px; }
+        .target-heading h2 { margin: 0; }
+        .target-heading small, .view-options, .target-hint { color: #a8b3bf; }
+        .view-options { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+        .view-key { font-size: .85rem; }
+        .view-key span { display: inline-block; margin-right: 10px; }
+        .view-key span::before { content: ""; display: inline-block; width: .65em; height: .65em; background: #f0642f; margin-right: 6px; border-radius: 50%; }
+        .view-key span:last-child::before { background: #69d4e5; }
+        #target-view { display: block; width: 100%; aspect-ratio: 1.75; border-radius: 8px; background: #0d1117; cursor: crosshair; touch-action: none; }
+        .target-hint { margin: 8px 0 14px; font-size: .88rem; }
+        .coordinates { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+        .coordinates label { display: grid; gap: 5px; }
+        .coordinates input, .view-options select { min-width: 0; background: #0d1117; color: inherit; border: 1px solid #46515d; border-radius: 6px; padding: 8px; font: inherit; }
+        .coordinates input { appearance: textfield; font-variant-numeric: tabular-nums; }
+        .coordinates input::-webkit-inner-spin-button { appearance: none; margin: 0; }
+        .target-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+        #target-apply { background: #69d4e5; color: #09212c; }
+        #target-status { margin-top: 14px; min-height: 1.5em; color: #a8b3bf; }
+        #target-status.error { color: #ff9b91; }
+        #target-result { margin: 10px 0 0; border-top: 1px solid #30363d; padding-top: 10px; }
+        #target-result div { display: flex; gap: 8px 16px; flex-wrap: wrap; justify-content: space-between; padding: 3px 0; }
+        #target-result dd { margin: 0; color: #a8e5ef; font-variant-numeric: tabular-nums; }
+        :focus-visible { outline: 2px solid #69d4e5; outline-offset: 2px; }
         @media (max-width: 580px) {
             header { align-items: start; flex-direction: column; }
             .joint { grid-template-columns: 70px 1fr; }
             .joint output { grid-column: 2; }
             .actions, .values { grid-template-columns: 1fr; }
+            .coordinates input { font-size: .9rem; padding-inline: 6px; }
         }
     </style>
 </head>
@@ -53,6 +77,42 @@
         </div>
         <span id="connection">연결 중</span>
     </header>
+
+    <section class="panel" aria-labelledby="target-title">
+        <div class="target-heading">
+            <h2 id="target-title">목표점 제어</h2>
+            <small><code>base_link</code> 기준 · <code>tool0</code> 원점</small>
+        </div>
+        <div class="view-options">
+            <label for="target-plane">입력 평면</label>
+            <select id="target-plane">
+                <option value="xy">XY · Z 고정</option>
+                <option value="xz">XZ · Y 고정</option>
+            </select>
+            <div class="view-key"><span>현재 자세</span><span>목표점과 미리보기</span></div>
+        </div>
+        <canvas id="target-view" aria-label="로봇과 목표점 3D 뷰" aria-describedby="target-hint">
+            XYZ 입력으로 목표점을 지정할 수 있습니다.
+        </canvas>
+        <p class="target-hint" id="target-hint">뷰에서 클릭하거나 드래그해 평면 위에 점을 놓으세요. XYZ 입력으로 정밀하게 조정할 수 있습니다.</p>
+        <form id="target-form" novalidate>
+            <div class="coordinates">
+                <label for="target-x">X (m)<input id="target-x" type="number" step="any" value="0.25"></label>
+                <label for="target-y">Y (m)<input id="target-y" type="number" step="any" value="0"></label>
+                <label for="target-z">Z (m)<input id="target-z" type="number" step="any" value="0.85"></label>
+            </div>
+            <div class="target-actions">
+                <button id="target-preview" type="submit" disabled>미리보기</button>
+                <button id="target-apply" type="button" disabled>적용</button>
+            </div>
+        </form>
+        <p id="target-status" role="status">현재 관절 상태를 기다리는 중입니다.</p>
+        <dl id="target-result" hidden>
+            <div><dt>관절각 (joint1, joint2, joint3)</dt><dd id="target-joints"></dd></div>
+            <div><dt>계산된 말단 XYZ</dt><dd id="target-position"></dd></div>
+            <div><dt>목표점까지 거리 오차</dt><dd id="target-error"></dd></div>
+        </dl>
+    </section>
 
     <section class="panel" aria-labelledby="manual-title">
         <h2 id="manual-title">관절 제어</h2>
@@ -90,15 +150,104 @@
     </section>
 </main>
 
-<script>
+<script type="module">
+    import { forwardKinematics, inverseKinematics, jointLimit } from "/web/puma-kinematics.mjs";
+    import { createTargetView } from "/web/target-view.mjs";
+
     const jointIds = ["joint1", "joint2", "joint3"];
     const connection = document.getElementById("connection");
     const message = document.getElementById("message");
     const motionButton = document.getElementById("motion");
-    const motionIntervalMs = 1400;
+    const manualApplyButton = document.getElementById("apply");
+    const randomButton = document.getElementById("random");
+    const motionPauseMs = 300;
+    const motionTimeoutMs = 8000;
     let commandSocket;
     let stateSocket;
+    let motionGoal = null;
     let motionTimer = null;
+    let arrivalTimeout = null;
+
+    const targetInputs = ["x", "y", "z"].map(axis => document.getElementById(`target-${axis}`));
+    const planeInput = document.getElementById("target-plane");
+    const previewButton = document.getElementById("target-preview");
+    const targetApplyButton = document.getElementById("target-apply");
+    const targetStatus = document.getElementById("target-status");
+    const targetResult = document.getElementById("target-result");
+    const targetFailures = {
+        invalid_target: "X, Y, Z에 유한한 숫자를 입력하세요.",
+        outside_workspace: "목표점이 로봇의 기하학적 도달 범위를 벗어났습니다.",
+        joint_limits: "관절 제한을 만족하는 자세가 없습니다.",
+        numerical_failure: "수치 검증에 실패했습니다. 이 목표점에 도달할 수 있는지 확인하지 못했습니다."
+    };
+    let currentAngles = null;
+    let preview = null;
+    const targetView = createTargetView(document.getElementById("target-view"), point => {
+        const fixedAxis = planeInput.value === "xy" ? 2 : 1;
+        targetInputs.forEach((input, i) => {
+            if (i !== fixedAxis || !Number.isFinite(input.valueAsNumber)) {
+                input.value = point[i].toFixed(3);
+            }
+        });
+        targetEdited();
+    });
+
+    function targetCoordinates() {
+        return targetInputs.map(input => input.valueAsNumber);
+    }
+
+    function updateTargetView() {
+        targetView.update({
+            current: currentAngles && forwardKinematics(currentAngles),
+            preview: preview && forwardKinematics(preview.joints),
+            target: targetCoordinates(),
+            plane: planeInput.value
+        });
+    }
+
+    function updateTargetButtons() {
+        previewButton.disabled = currentAngles === null;
+        targetApplyButton.disabled = preview === null || !socketsReady();
+    }
+
+    function setTargetStatus(text, isError = false) {
+        targetStatus.textContent = text;
+        targetStatus.classList.toggle("error", isError);
+    }
+
+    function clearPreview(text, isError = false) {
+        preview = null;
+        targetResult.hidden = true;
+        setTargetStatus(text, isError);
+        updateTargetButtons();
+        updateTargetView();
+    }
+
+    function targetEdited() {
+        stopMotion({ hold: true });
+        clearPreview("목표점을 미리보기에서 확인하세요.");
+    }
+
+    function previewTarget(event) {
+        event.preventDefault();
+        stopMotion({ hold: true });
+        if (currentAngles === null) return;
+        const result = inverseKinematics(targetCoordinates(), currentAngles);
+        if (result.status !== "ok") {
+            clearPreview(targetFailures[result.status], true);
+            return;
+        }
+        preview = result;
+        document.getElementById("target-joints").textContent =
+            `(${result.joints.map(angle => angle.toFixed(6)).join(", ")}) rad`;
+        document.getElementById("target-position").textContent =
+            `(${result.position.map(value => value.toFixed(6)).join(", ")}) m`;
+        document.getElementById("target-error").textContent = `${result.error.toExponential(2)} m`;
+        targetResult.hidden = false;
+        setTargetStatus("적용을 누르면 로봇이 이 자세로 이동합니다.");
+        updateTargetButtons();
+        updateTargetView();
+    }
 
     function socketUrl(path) {
         const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -114,7 +263,10 @@
         const ready = socketsReady();
         connection.textContent = ready ? "연결됨" : "연결 중";
         connection.classList.toggle("connected", ready);
-        document.querySelectorAll("button").forEach(button => button.disabled = !ready);
+        manualApplyButton.disabled = !ready;
+        randomButton.disabled = !ready;
+        motionButton.disabled = !ready || currentAngles === null;
+        updateTargetButtons();
         if (ready) setMessage("제어할 준비가 되었습니다.");
     }
 
@@ -129,6 +281,7 @@
         commandSocket.addEventListener("message", event => {
             const response = JSON.parse(event.data);
             if (response.type === "error") setMessage(response.message, true);
+            if (response.type === "motion_stopped") setMessage("현재 자세에서 모션을 정지했습니다.");
         });
         commandSocket.addEventListener("close", () => {
             stopMotion();
@@ -142,24 +295,32 @@
         stateSocket.addEventListener("open", updateConnection);
         stateSocket.addEventListener("message", event => {
             const state = JSON.parse(event.data);
-            for (const id of jointIds) {
-                const value = Number(state[id]);
-                if (!Number.isFinite(value)) continue;
-                document.getElementById(`${id}Actual`).textContent = `${value.toFixed(3)} rad`;
-                document.getElementById(id).value = value;
-                updateTargetOutput(id);
+            const angles = jointIds.map(id => state[id]);
+            if (!angles.every(Number.isFinite)) return;
+
+            const firstState = currentAngles === null;
+            currentAngles = angles;
+            if (firstState) {
+                showJointTargets(angles);
+                setTargetStatus("목표점을 미리보기에서 확인하세요.");
+                updateConnection();
             }
-            setMessage(`상태 갱신 ${new Date().toLocaleTimeString()}`);
+            jointIds.forEach((id, i) => {
+                document.getElementById(`${id}Actual`).textContent = `${angles[i].toFixed(3)} rad`;
+            });
+            updateTargetView();
+            scheduleNextMotion();
         });
         stateSocket.addEventListener("close", () => {
-            stopMotion();
+            stopMotion({ hold: true });
+            currentAngles = null;
+            clearPreview("현재 관절 상태를 기다리는 중입니다.");
             updateConnection();
             setTimeout(connectStateSocket, 1500);
         });
     }
 
-    function updateTargetOutput(id) {
-        const value = Number(document.getElementById(id).value);
+    function updateTargetOutput(id, value = Number(document.getElementById(id).value)) {
         document.getElementById(`${id}Target`).value = `${value.toFixed(2)} rad`;
     }
 
@@ -167,51 +328,106 @@
         return jointIds.map(id => Number(document.getElementById(id).value));
     }
 
-    function sendCommand(label) {
+    function showJointTargets(command) {
+        jointIds.forEach((id, i) => {
+            document.getElementById(id).value = command[i];
+            updateTargetOutput(id, command[i]);
+        });
+    }
+
+    function sendCommand(label, command = currentCommand()) {
         if (!socketsReady()) {
             setMessage("서버가 아직 연결되지 않았습니다.", true);
             return;
         }
-        const command = currentCommand();
         commandSocket.send(JSON.stringify(command));
         setMessage(`${label}: [${command.map(value => value.toFixed(2)).join(", ")}] rad`);
+        return true;
     }
 
-    function randomizeAndSend() {
-        for (const id of jointIds) {
-            const input = document.getElementById(id);
-            const min = Number(input.min);
-            const max = Number(input.max);
-            input.value = min + Math.random() * (max - min);
-            updateTargetOutput(id);
+    function randomGoal() {
+        const command = jointIds.map(() => (2 * Math.random() - 1) * jointLimit);
+        showJointTargets(command);
+        return command;
+    }
+
+    function sendMotionGoal() {
+        motionGoal = randomGoal();
+        if (!sendCommand("모션 목표", motionGoal)) {
+            stopMotion();
+            return;
         }
-        sendCommand(motionTimer === null ? "랜덤 명령" : "모션 명령");
+        arrivalTimeout = window.setTimeout(() => {
+            stopMotion();
+            setMessage("현재 모션 목표에 도달하지 못했습니다.", true);
+        }, motionTimeoutMs);
+        scheduleNextMotion();
+    }
+
+    function scheduleNextMotion() {
+        if (motionGoal === null || motionTimer !== null || currentAngles === null) return;
+        if (!currentAngles.every((angle, i) => Math.abs(angle - motionGoal[i]) < 1e-8)) return;
+
+        window.clearTimeout(arrivalTimeout);
+        motionTimer = window.setTimeout(() => {
+            motionTimer = null;
+            sendMotionGoal();
+        }, motionPauseMs);
     }
 
     function startMotion() {
-        if (!socketsReady() || motionTimer !== null) return;
-        randomizeAndSend();
-        motionTimer = window.setInterval(randomizeAndSend, motionIntervalMs);
+        if (!socketsReady() || currentAngles === null || motionGoal !== null) return;
         motionButton.textContent = "모션 정지";
         motionButton.classList.add("active");
         motionButton.setAttribute("aria-pressed", "true");
+        sendMotionGoal();
     }
 
-    function stopMotion() {
-        if (motionTimer !== null) window.clearInterval(motionTimer);
+    function stopMotion({ hold = false } = {}) {
+        if (motionGoal === null) return;
+        window.clearTimeout(motionTimer);
+        window.clearTimeout(arrivalTimeout);
         motionTimer = null;
+        motionGoal = null;
         motionButton.textContent = "모션 시작";
         motionButton.classList.remove("active");
         motionButton.setAttribute("aria-pressed", "false");
+
+        if (hold && commandSocket?.readyState === WebSocket.OPEN) {
+            commandSocket.send(JSON.stringify({ type: "stop_motion" }));
+        }
     }
 
     for (const id of jointIds) {
         document.getElementById(id).addEventListener("input", () => updateTargetOutput(id));
     }
-    document.getElementById("apply").addEventListener("click", () => sendCommand("수동 명령"));
-    document.getElementById("random").addEventListener("click", randomizeAndSend);
-    motionButton.addEventListener("click", () => motionTimer === null ? startMotion() : stopMotion());
+    manualApplyButton.addEventListener("click", () => {
+        stopMotion();
+        const command = currentCommand();
+        showJointTargets(command);
+        sendCommand("수동 목표", command);
+    });
+    randomButton.addEventListener("click", () => {
+        stopMotion();
+        sendCommand("랜덤 목표", randomGoal());
+    });
+    motionButton.addEventListener("click", () => {
+        if (motionGoal === null) startMotion();
+        else stopMotion({ hold: true });
+    });
+    targetInputs.forEach(input => input.addEventListener("input", targetEdited));
+    planeInput.addEventListener("change", updateTargetView);
+    document.getElementById("target-form").addEventListener("submit", previewTarget);
+    targetApplyButton.addEventListener("click", () => {
+        if (preview === null || !socketsReady()) return;
+        stopMotion();
+        if (sendCommand("XYZ 목표", preview.joints)) {
+            showJointTargets(preview.joints);
+            setTargetStatus("목표점으로 이동하는 명령을 보냈습니다.");
+        }
+    });
 
+    updateTargetView();
     updateConnection();
     connectCommandSocket();
     connectStateSocket();

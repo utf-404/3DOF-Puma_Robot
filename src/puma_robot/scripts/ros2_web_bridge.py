@@ -169,7 +169,8 @@ def main():
     ros_thread.start()
 
     try:
-        uvicorn.run(app, host="0.0.0.0", port=8005, log_level="info")
+        # Jammy's websockets 9.1 backend uses asyncio APIs removed in Python 3.10.
+        uvicorn.run(app, host="0.0.0.0", port=8005, log_level="info", ws="wsproto")
     finally:
         if rclpy.ok():
             rclpy.shutdown()
